@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **Balances are PayPal's stated figures.** The closing balance is the last
+  statement-currency row's `Balance` instead of the opening balance plus the
+  sum of the lines, and the lines are checked exactly against PayPal's
+  figures: a mismatch, previously only a warning, fails the conversion.
+  An unreadable opening balance stays unset instead of defaulting to 0; an
+  unreadable closing balance (or `Net` amount) fails the conversion.
+- Rows that share a timestamp are put in the order their `Balance` column
+  runs (a newest-first export lists them backwards), since the opening and
+  closing balance depend on it.
+
 ## [3.3.0] - 2026-05-04
 
 ### Changed

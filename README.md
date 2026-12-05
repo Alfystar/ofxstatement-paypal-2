@@ -153,6 +153,22 @@ ofxstatement convert -t paypal-convert-gbp input.csv output.gbp.ofx
 ofxstatement convert -t paypal-convert-usd input.csv output.usd.ofx
 ```
 
+### Balances
+
+Both balances are PayPal's own figures from the CSV's `Balance` column, in
+the statement currency: the opening balance is the first row's balance
+minus its net amount, the closing balance (`LEDGERBAL`) the last row's
+balance. Neither is computed from the transactions; the plugin checks,
+exactly, that the transactions add up from one to the other, so a skipped
+or misread row fails the conversion instead of going unnoticed.
+
+- An unreadable opening balance (a blank `Balance` cell on the first row) is
+  left unset rather than assumed to be 0; the statement still converts,
+  without that check.
+- An unreadable closing balance (on the last row) stops the conversion: OFX
+  requires the closing amount, and computing it from the lines would hide
+  exactly the errors the check is for.
+
 ### Overriding inferred settings
 
 Run:
