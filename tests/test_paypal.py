@@ -6,8 +6,10 @@ import sys
 import unittest
 from datetime import datetime
 from decimal import Decimal
+from unittest import mock
 
 from ofxstatement.exceptions import ParseError
+from ofxstatement.ui import UI
 
 
 def _load_paypal_module():
@@ -727,6 +729,101 @@ class CurrencyConversionTests(unittest.TestCase):
         )
         self.assertEqual(stmt.start_balance, Decimal("0"))
         self.assertEqual(stmt.end_balance, Decimal("0"))
+
+
+class IdentityAndPeriod(unittest.TestCase):
+    """Opt-in identity and period settings (#2); defaults unchanged."""
+
+    def _convert(self, settings, rows=None):
+        rows = rows or [_row(Date="05/01/2025", **{"Transaction ID": "A"})]
+        settings = {"dataformat": "%d/%m/%Y", **settings}
+        settings = {k: v for k, v in settings.items() if v is not None}
+        # get_parser() opens the file; give it the CSV in memory.
+        csv_file = io.StringIO(_csv(*rows))
+        with mock.patch.object(_paypal, "open", create=True, return_value=csv_file):
+            parser = _paypal.PayPalPlugin(UI(), settings).get_parser("in.csv")
+        return _parse_and_validate(parser)
+
+    def test_defaults_unchanged(self):
+        stmt = self._convert({})
+        self.assertEqual(stmt.account_id, DEFAULT_ACCOUNT_ID)
+        self.assertIsNone(stmt.bank_id)
+        self.assertEqual((stmt.start_date, stmt.end_date), (datetime(2025, 1, 5),) * 2)
+
+    def test_bank_id(self):
+        self.assertEqual(self._convert({"bank_id": "PAYPAL"}).bank_id, "PAYPAL")
+
+    def test_require_account(self):
+        with self.assertRaisesRegex(ParseError, "default_account"):
+            self._convert({"require_account": "true"})
+        stmt = self._convert({"require_account": "true", "default_account": "PP-1"})
+        self.assertEqual(stmt.account_id, "PP-1")
+
+    def test_period_from_the_configuration(self):
+        stmt = self._convert({"period_start": "2025-01-01", "period_end": "2025-01-31"})
+        self.assertEqual(
+            (stmt.start_date, stmt.end_date),
+            (datetime(2025, 1, 1), datetime(2025, 1, 31)),
+        )
+
+    def test_line_outside_the_period_fails(self):
+        with self.assertRaisesRegex(ParseError, "outside the configured period"):
+            self._convert({"period_start": "2025-02-01", "period_end": "2025-02-28"})
+
+    def test_out_of_range_row_of_another_currency_fails(self):
+        rows = [
+            _row(Date="05/01/2025", **{"Transaction ID": "A"}),
+            _row(Date="05/03/2025", Currency="USD", **{"Transaction ID": "U"}),
+        ]
+        with self.assertRaisesRegex(ParseError, "outside the configured period"):
+            self._convert(
+                {
+                    "default_currency": "EUR",
+                    "period_start": "2025-01-01",
+                    "period_end": "2025-01-31",
+                },
+                rows,
+            )
+
+    def test_out_of_range_conversion_row_fails(self):
+        # The foreign zero-conversion row lies outside the period; it is
+        # collapsed away later, but the file still is not the period's.
+        rows = CurrencyConversionTests._conversion_rows()
+        rows[1] = rows[1].replace("02/01/2025", "01/02/2025")
+        with self.assertRaisesRegex(ParseError, "outside the configured period"):
+            self._convert(
+                {
+                    "default_currency": "EUR",
+                    "period_start": "2025-01-01",
+                    "period_end": "2025-01-31",
+                },
+                rows,
+            )
+
+    def test_require_account_must_be_a_boolean(self):
+        with self.assertRaisesRegex(ParseError, "true or false"):
+            self._convert({"require_account": "treu"})
+
+    def test_period_with_ambiguous_dates_needs_dataformat(self):
+        rows = [_row(Date="02/01/2025", **{"Transaction ID": "A"})]
+        period = {"period_start": "2025-01-01", "period_end": "2025-01-31"}
+        with self.assertRaisesRegex(ParseError, "set dataformat"):
+            self._convert({"dataformat": None, **period}, rows)
+        # Unambiguous rows, or a configured format, are fine.
+        rows.append(_row(Date="13/01/2025", Balance="80,00", **{"Transaction ID": "B"}))
+        stmt = self._convert({"dataformat": None, **period}, rows)
+        self.assertEqual(stmt.start_date, datetime(2025, 1, 1))
+
+    def test_period_settings_are_validated(self):
+        for settings, message in (
+            ({"period_start": "2025-01-01"}, "both"),
+            ({"period_start": ""}, "both"),
+            ({"period_start": " ", "period_end": " "}, "both"),
+            ({"period_start": "2025-01-31", "period_end": "2025-01-01"}, "after"),
+            ({"period_start": "01.01.2025", "period_end": "2025-01-31"}, "YYYY-MM-DD"),
+        ):
+            with self.assertRaisesRegex(ParseError, message):
+                self._convert(settings)
 
 
 if __name__ == "__main__":

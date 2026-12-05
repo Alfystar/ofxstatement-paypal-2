@@ -48,7 +48,53 @@ class PayPalPlugin(Plugin):
         dataFormat = self.settings.get("dataformat")
         defaultAccount = self.settings.get("default_account")
         defaultCurrency = self.settings.get("default_currency")
-        return PayPalParser(f, dataFormat, defaultAccount, defaultCurrency)
+        # Opt-in identity and period settings; without them the output is
+        # unchanged. They are checked in parse(), where the CLI reports a
+        # ParseError like any conversion error.
+        return PayPalParser(
+            f,
+            dataFormat,
+            defaultAccount,
+            defaultCurrency,
+            bank_id=self.settings.get("bank_id"),
+            require_account=self.settings.get("require_account"),
+            period_settings=(
+                self.settings.get("period_start"),
+                self.settings.get("period_end"),
+            ),
+        )
+
+
+def _setting_bool(name: str, value: "str | bool | None") -> bool:
+    """A boolean setting: true/false, yes/no, on/off, 1/0; unset is false."""
+    if value is None or isinstance(value, bool):
+        return bool(value)
+    text = value.strip().lower()
+    if text in ("true", "yes", "on", "1"):
+        return True
+    if text in ("false", "no", "off", "0", ""):
+        return False
+    raise ParseError(0, f"{name} must be true or false, not {value!r}.")
+
+
+def _period(
+    start: "str | None", end: "str | None"
+) -> "tuple[datetime, datetime] | None":
+    """The configured statement period (``YYYY-MM-DD``, both inclusive)."""
+    if start is None and end is None:
+        return None
+    if not (start and start.strip()) or not (end and end.strip()):
+        raise ParseError(0, "Set both period_start and period_end, or neither.")
+    try:
+        period = (
+            datetime.strptime(start.strip(), "%Y-%m-%d"),
+            datetime.strptime(end.strip(), "%Y-%m-%d"),
+        )
+    except ValueError as e:
+        raise ParseError(0, f"period_start/period_end must be YYYY-MM-DD: {e}")
+    if period[0] > period[1]:
+        raise ParseError(0, f"period_start {start} is after period_end {end}.")
+    return period
 
 
 class PayPalParser(CsvStatementParser):
@@ -96,11 +142,21 @@ class PayPalParser(CsvStatementParser):
         dataFormat: Optional[str],
         account: Optional[str],
         currency: Optional[str],
+        bank_id: "str | None" = None,
+        require_account: "str | bool | None" = None,
+        period_settings: "tuple[str | None, str | None]" = (None, None),
     ) -> None:
         super().__init__(filePaypal)
+        self._require_account = require_account
+        self._has_account = bool(account)
+        # The export's date range, if configured: PayPal's CSV does not
+        # carry it, and the first and last transaction are not the period.
+        self._period_settings = period_settings
+        self._period: tuple[datetime, datetime] | None = None
         # date_format and currency stay None here if not configured; they are
         # populated in split_records() after scanning the CSV.
         self.date_format = dataFormat
+        self._date_format_configured = dataFormat is not None
         self.filetype = None
         self._expected_end_balance = None
         self._orig_currency_map = {}
@@ -112,6 +168,8 @@ class PayPalParser(CsvStatementParser):
                 "No 'default_account' configured; using '%s'", DEFAULT_ACCOUNT_ID
             )
         self.statement.currency = currency
+        if bank_id:
+            self.statement.bank_id = bank_id
 
     def _setFileType(self) -> None:
         self.filetype = "csv"
@@ -127,6 +185,15 @@ class PayPalParser(CsvStatementParser):
         # `pip show`. Especially useful when multiple checkouts or a
         # mix of pip / pipx / system installs are in play.
         logger.info("ofxstatement-paypal-2 version %s", _plugin_version())
+        if _setting_bool("require_account", self._require_account) and not (
+            self._has_account
+        ):
+            raise ParseError(
+                0,
+                "require_account is set but default_account is not; set "
+                "default_account to the account ID to write.",
+            )
+        self._period = _period(*self._period_settings)
         self._setFileType()
         stmt = super(PayPalParser, self).parse()
         # Core's Statement.assert_valid() sums every line.amount regardless
@@ -183,6 +250,8 @@ class PayPalParser(CsvStatementParser):
             # start_date/end_date ourselves and skip it.
             stmt.start_date = start_dt
             stmt.end_date = end_dt
+            if self._period is not None:
+                stmt.start_date, stmt.end_date = self._period
             stmt.end_balance = stmt.start_balance + total_amount
             logger.info(
                 "Parsed %d transaction(s) from %s to %s; "
@@ -200,7 +269,65 @@ class PayPalParser(CsvStatementParser):
             self._check_balance_consistency(stmt)
         else:
             logger.warning("PayPal CSV contained a header but no transaction rows")
+            if self._period is not None:
+                stmt.start_date, stmt.end_date = self._period
         return stmt
+
+    def _require_unambiguous_date_format(self, rows: "list[list[str]]") -> None:
+        """With a period to check, a guessed DMY/MDY order is not enough.
+
+        If the format was detected (not configured) and every row also reads
+        with day and month swapped, to different dates, the period check
+        would rest on the guess: ask for ``dataformat`` instead.
+        """
+        swapped = {"%d/%m/%Y": "%m/%d/%Y", "%m/%d/%Y": "%d/%m/%Y"}
+        if self._date_format_configured or self.date_format not in swapped:
+            return
+        date_idx = self.valid_header.index("Date")
+        other = swapped[self.date_format]
+        try:
+            pairs = [
+                (
+                    datetime.strptime(r[date_idx], other),
+                    datetime.strptime(r[date_idx], self.date_format),
+                )
+                for r in rows
+            ]
+        except (ValueError, IndexError):
+            return  # a row reads only one way: the rows settle the order
+        if any(a != b for a, b in pairs):
+            raise ParseError(
+                0,
+                f"The dates read as {self.date_format} or {other}; with "
+                "period_start/period_end set, set dataformat as well.",
+            )
+
+    def _row_dates(self, rows: "list[list[str]]") -> "list[datetime]":
+        """The dates of *rows*; an unreadable one fails (its row could be
+        collapsed away before the parser would report it)."""
+        date_idx = self.valid_header.index("Date")
+        dates = []
+        for row in rows:
+            try:
+                dates.append(datetime.strptime(row[date_idx], self.date_format or ""))
+            except (ValueError, IndexError):
+                raise ParseError(
+                    0, f"Unreadable date {row[date_idx:date_idx + 1]!r}"
+                ) from None
+        return dates
+
+    def _check_period(self, dates: "list[datetime]") -> None:
+        """Fail if a transaction lies outside the configured period."""
+        if self._period is None or not dates:
+            return
+        start, end = self._period
+        first, last = min(dates), max(dates)
+        if first.date() < start.date() or last.date() > end.date():
+            raise ParseError(
+                0,
+                f"Transactions from {first.date()} to {last.date()} fall outside "
+                f"the configured period {start.date()} to {end.date()}.",
+            )
 
     def _check_balance_consistency(self, stmt: Statement) -> None:
         """Warn if the running total diverges from PayPal's post-tx balance.
@@ -264,6 +391,12 @@ class PayPalParser(CsvStatementParser):
         # usually sorted, but this guarantees correctness regardless.
         self._sort_rows_chronologically(rows)
         self._capture_expected_end_balance(rows)
+        # Every row of the file, before conversion groups are collapsed and
+        # other currencies dropped: any row outside the configured period
+        # means a wrong file or a wrong period.
+        if self._period is not None:
+            self._require_unambiguous_date_format(rows)
+            self._check_period(self._row_dates(rows))
         self._collapse_currency_conversions(rows)
         return iter(rows)
 

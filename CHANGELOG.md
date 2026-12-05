@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Optional settings for account identity and period, all off by default:
+  `bank_id` (written as `BANKID`), `require_account` (fail without
+  `default_account` instead of falling back to `PayPal`), and
+  `period_start`/`period_end` (the export's date range as the statement
+  period; a transaction outside it fails).
+
 ## [3.3.0] - 2026-05-04
 
 ### Changed
