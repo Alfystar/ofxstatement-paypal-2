@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Documentation
+- README *The currency rule*: one currency per statement, how a foreign
+  charge and a currency conversion come out; pinned by tests.
+
 ## [3.3.0] - 2026-05-04
 
 ### Changed

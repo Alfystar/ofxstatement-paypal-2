@@ -233,7 +233,37 @@ fi
 
 PayPal often exports a foreign-currency purchase as a four-row group. The
 plugin collapses the redundant rows and annotates the statement-currency leg
-with `<ORIGCURRENCY>`, so OFX consumers can still display the original amount.
+with its original currency, so OFX consumers can still display the original
+amount.
+
+#### The currency rule
+
+One OFX statement holds **one currency**, the statement currency
+(`default_currency`, or the file's only currency):
+
+- **Every line is in the statement currency.** Rows in any other currency
+  are not in the statement; they belong to that currency's statement
+  (convert the same file again with that `default_currency`).
+- **A purchase in another currency paid from the statement currency**
+  (PayPal's four rows: the foreign charge, its foreign zero conversion, the
+  statement-currency conversion credit and the statement-currency debit)
+  comes out as the two statement-currency rows; the foreign rows are left
+  out. The debit carries the original currency and the exact rate
+  (the debit's `Gross` / the foreign charge's `Gross`, both unsigned) as its
+  `orig_currency`. How that is
+  written depends on ofxstatement: its current development version writes
+  `<ORIGCURRENCY>` with `<CURRATE>` rounded to four decimals (`1.0023` for
+  12.98 EUR / 12.95 USD); 0.9.3 writes `<ORIG_CURRENCY>` and rounds it to
+  two (`1.00`).
+- **The other currency's statement** of the same file holds its rows as
+  PayPal lists them (the foreign charge and its zero conversion, and any
+  standalone charge in that currency), without `<ORIGCURRENCY>`.
+- A file with several currencies and no `default_currency` is not converted
+  (see *Multi-currency exports*).
+
+`tests/test_paypal.py` (`CurrencyRule`) pins this with a file holding a
+statement-currency payment, a standalone foreign charge and a conversion
+group.
 
 ### Anonymizing a PayPal CSV before sharing it
 

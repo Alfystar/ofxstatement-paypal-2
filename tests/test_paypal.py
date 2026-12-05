@@ -729,5 +729,63 @@ class CurrencyConversionTests(unittest.TestCase):
         self.assertEqual(stmt.end_balance, Decimal("0"))
 
 
+class CurrencyRule(unittest.TestCase):
+    """One statement per currency; how foreign-currency rows come out (#3).
+
+    One file holds an EUR payment, a standalone USD charge and a USD
+    purchase paid from EUR (PayPal's four-row conversion group).
+    """
+
+    @staticmethod
+    def _file():
+        conversion = CurrencyConversionTests._conversion_rows()
+        eur_payment = _row(
+            Date="03/01/2025",
+            Gross="-5,00",
+            Net="-5,00",
+            Balance="-5,00",
+            **{"Transaction ID": "EUR_PAYMENT"},
+        )
+        usd_charge = _row(
+            Date="04/01/2025",
+            Currency="USD",
+            Gross="-20,00",
+            Net="-20,00",
+            Balance="-20,00",
+            **{"Transaction ID": "USD_CHARGE"},
+        )
+        return _csv(*conversion, eur_payment, usd_charge)
+
+    def test_eur_statement(self):
+        stmt = _parse_and_validate(_parser(self._file(), currency="EUR"))
+        # Only EUR rows; the USD purchase is the EUR debit, annotated with
+        # its original currency; the conversion's USD rows and the
+        # standalone USD charge are not in the EUR statement.
+        self.assertEqual(
+            [sl.id for sl in stmt.lines],
+            ["EUR_BANK_CREDIT", "EUR_MERCHANT_DEBIT", "EUR_PAYMENT"],
+        )
+        self.assertEqual({sl.currency.symbol for sl in stmt.lines}, {"EUR"})
+        debit = stmt.lines[1]
+        self.assertEqual(debit.orig_currency.symbol, "USD")
+        self.assertEqual(debit.orig_currency.rate, Decimal("12.98") / Decimal("12.95"))
+
+    def test_usd_statement(self):
+        # The USD statement of the same file holds the USD rows as PayPal
+        # lists them: the charge, its zero conversion and the standalone
+        # charge; no EUR row and no ORIGCURRENCY.
+        stmt = _parse_and_validate(_parser(self._file(), currency="USD"))
+        self.assertEqual(
+            [sl.id for sl in stmt.lines],
+            ["ANCHOR_USD_CHARGE", "USD_ZERO_CONV", "USD_CHARGE"],
+        )
+        self.assertEqual({sl.currency.symbol for sl in stmt.lines}, {"USD"})
+        self.assertTrue(all(sl.orig_currency is None for sl in stmt.lines))
+
+    def test_mixed_file_needs_a_currency(self):
+        with self.assertRaises(ParseError):
+            _parser(self._file(), currency=None).parse()
+
+
 if __name__ == "__main__":
     unittest.main()
