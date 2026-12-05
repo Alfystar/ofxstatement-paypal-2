@@ -235,6 +235,22 @@ PayPal often exports a foreign-currency purchase as a four-row group. The
 plugin collapses the redundant rows and annotates the statement-currency leg
 with `<ORIGCURRENCY>`, so OFX consumers can still display the original amount.
 
+### Payee and memo format (memo format 1)
+
+Each statement line keeps PayPal's own `Transaction ID` as its `FITID`. The
+payee and memo are written in a fixed format, versioned as
+`MEMO_FORMAT_VERSION` (currently **1**, logged with the plugin version on
+every conversion), so tools that compare or show the memo of a transaction
+they already imported see it unchanged; any change bumps the version and is
+noted in the CHANGELOG.
+
+- `NAME` (payee): the `Name` column, or `Description` when `Name` is empty.
+- `MEMO`: `Column:value` pairs joined with `|`, in this order, for the columns
+  that are not empty: `Description` (left out when it is already the payee),
+  `From Email Address`, `Gross`, `Fee`, `Invoice Number`, `Reference Txn ID`,
+  `Bank Name`. Column names are always the English ones, whatever the CSV's
+  language; values are written as they appear in the CSV (`Gross:-10,00`).
+
 ### Anonymizing a PayPal CSV before sharing it
 
 If you need to attach a real CSV to a bug report, you can scrub it with:
