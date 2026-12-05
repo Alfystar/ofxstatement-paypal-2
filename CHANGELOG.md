@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `MEMO_FORMAT_VERSION` (currently 1): the payee/memo format is documented
+  in the README, logged with the plugin version, and pinned by a golden test,
+  so a change to it is always a deliberate, versioned one.
+
 ## [3.3.0] - 2026-05-04
 
 ### Changed
