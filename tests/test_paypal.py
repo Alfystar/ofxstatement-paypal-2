@@ -342,7 +342,7 @@ class AutoDetectionTests(unittest.TestCase):
     def test_detects_slash_dmy_when_day_gt_12(self):
         rows = [
             _row(Date="01/01/2025", **{"Transaction ID": "T1"}),
-            _row(Date="13/06/2025", **{"Transaction ID": "T2"}),
+            _row(Date="13/06/2025", Balance="80,00", **{"Transaction ID": "T2"}),
         ]
         parser = self._auto_parser(_csv(*rows))
         parser.parse()
@@ -351,7 +351,7 @@ class AutoDetectionTests(unittest.TestCase):
     def test_detects_slash_mdy_when_second_slot_gt_12(self):
         rows = [
             _row(Date="01/01/2025", **{"Transaction ID": "T1"}),
-            _row(Date="06/13/2025", **{"Transaction ID": "T2"}),
+            _row(Date="06/13/2025", Balance="80,00", **{"Transaction ID": "T2"}),
         ]
         parser = self._auto_parser(_csv(*rows))
         parser.parse()
@@ -375,7 +375,12 @@ class AutoDetectionTests(unittest.TestCase):
     def test_unambiguous_dmy_beats_usd_currency_hint(self):
         rows = [
             _row(Date="01/01/2025", Currency="USD", **{"Transaction ID": "T1"}),
-            _row(Date="13/06/2025", Currency="USD", **{"Transaction ID": "T2"}),
+            _row(
+                Date="13/06/2025",
+                Currency="USD",
+                Balance="80,00",
+                **{"Transaction ID": "T2"},
+            ),
         ]
         parser = self._auto_parser(_csv(*rows))
         parser.parse()
@@ -504,14 +509,17 @@ class ChronologicalSortTests(unittest.TestCase):
         self.assertEqual(stmt.start_date, datetime(2025, 1, 2))
 
     def test_same_day_rows_sorted_by_time(self):
+        # Balances follow the chronological order (100 → 90 → 80).
         later_time = _row(
             Date="02/01/2025",
             Time="15:00:00",
+            Balance="80,00",
             **{"Transaction ID": "LATER"},
         )
         earlier_time = _row(
             Date="02/01/2025",
             Time="09:00:00",
+            Balance="90,00",
             **{"Transaction ID": "EARLIER"},
         )
         parser = self._parser(_csv(later_time, earlier_time))
@@ -520,9 +528,9 @@ class ChronologicalSortTests(unittest.TestCase):
 
     def test_already_sorted_rows_preserve_order(self):
         rows = [
-            _row(Date="02/01/2025", **{"Transaction ID": "A"}),
-            _row(Date="03/01/2025", **{"Transaction ID": "B"}),
-            _row(Date="04/01/2025", **{"Transaction ID": "C"}),
+            _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+            _row(Date="03/01/2025", Balance="80,00", **{"Transaction ID": "B"}),
+            _row(Date="04/01/2025", Balance="70,00", **{"Transaction ID": "C"}),
         ]
         parser = self._parser(_csv(*rows))
         stmt = _parse_and_validate(parser)
@@ -727,6 +735,210 @@ class CurrencyConversionTests(unittest.TestCase):
         )
         self.assertEqual(stmt.start_balance, Decimal("0"))
         self.assertEqual(stmt.end_balance, Decimal("0"))
+
+
+class StatedBalances(unittest.TestCase):
+    """Both balances are PayPal's own Balance-column figures (#1)."""
+
+    def test_closing_balance_is_the_last_rows_balance_not_computed(self):
+        # The lines (-10, -10) do not add up to the stated closing balance
+        # (75): the statement carries PayPal's figures and fails validation
+        # instead of a computed closing balance hiding the discrepancy.
+        rows = [
+            _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+            _row(Date="03/01/2025", Balance="75,00", **{"Transaction ID": "B"}),
+        ]
+        with self.assertRaisesRegex(ParseError, "reports 75.00"):
+            _parser(_csv(*rows)).parse()
+
+    def test_a_one_cent_discrepancy_fails_on_a_large_balance(self):
+        # ofxstatement's own check (math.isclose) would let this pass.
+        rows = [
+            _row(
+                Date="02/01/2025",
+                Gross="-10,00",
+                Net="-10,00",
+                Balance="19.999.990,00",
+                **{"Transaction ID": "A"},
+            ),
+            _row(
+                Date="03/01/2025",
+                Gross="-100,00",
+                Net="-100,00",
+                Balance="19.999.889,99",
+                **{"Transaction ID": "B"},
+            ),
+        ]
+        with self.assertRaisesRegex(ParseError, "Balance check failed"):
+            _parser(_csv(*rows)).parse()
+
+    def test_non_finite_net_fails(self):
+        rows = [
+            _row(
+                Date="02/01/2025", Net="NaN", Balance="90,00", **{"Transaction ID": "A"}
+            ),
+        ]
+        with self.assertRaisesRegex(ParseError, "no readable Net"):
+            _parser(_csv(*rows)).parse()
+
+    def test_tie_order_with_a_blank_balance(self):
+        # Newest first, all in one second, the oldest Balance blank.
+        rows = [
+            _row(Date="02/01/2025", Balance="70,00", **{"Transaction ID": "C"}),
+            _row(Date="02/01/2025", Balance="80,00", **{"Transaction ID": "B"}),
+            _row(Date="02/01/2025", Balance="", **{"Transaction ID": "A"}),
+        ]
+        stmt = _parse_and_validate(_parser(_csv(*rows)))
+        self.assertEqual([sl.id for sl in stmt.lines], ["A", "B", "C"])
+        self.assertEqual(
+            (stmt.start_balance, stmt.end_balance), (None, Decimal("70.00"))
+        )
+
+    def test_ties_in_an_oldest_first_file_keep_their_order(self):
+        # An out-of-order row does not make the whole file newest-first.
+        rows = [
+            _row(Date="05/01/2025", Balance="50,00", **{"Transaction ID": "D"}),
+            _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+            _row(Date="02/01/2025", Balance="80,00", **{"Transaction ID": "B"}),
+            _row(
+                Date="03/01/2025",
+                Balance="60,00",
+                Net="-20,00",
+                **{"Transaction ID": "C"},
+            ),
+        ]
+        stmt = _parse_and_validate(_parser(_csv(*rows)))
+        self.assertEqual([sl.id for sl in stmt.lines], ["A", "B", "C", "D"])
+
+    def test_tie_of_equal_credit_and_debit_resolved_by_the_next_row(self):
+        # Newest first: +10 → 110 and −10 → 100 in one second fit both orders
+        # on their own; the later −5 → 95 tells which one is last.
+        rows = [
+            _row(
+                Date="03/01/2025",
+                Gross="-5,00",
+                Net="-5,00",
+                Balance="95,00",
+                **{"Transaction ID": "C"},
+            ),
+            _row(Date="02/01/2025", Balance="100,00", **{"Transaction ID": "B"}),
+            _row(
+                Date="02/01/2025",
+                Gross="10,00",
+                Net="10,00",
+                Balance="110,00",
+                **{"Transaction ID": "A"},
+            ),
+        ]
+        stmt = _parse_and_validate(_parser(_csv(*rows)))
+        self.assertEqual([sl.id for sl in stmt.lines], ["A", "B", "C"])
+        self.assertEqual(
+            (stmt.start_balance, stmt.end_balance),
+            (Decimal("100.00"), Decimal("95.00")),
+        )
+
+    def test_neighbouring_tie_groups(self):
+        # Newest first, two groups of two in one second each: 90, 80 | 70, 60.
+        rows = [
+            _row(Date="03/01/2025", Balance="60,00", **{"Transaction ID": "D"}),
+            _row(Date="03/01/2025", Balance="70,00", **{"Transaction ID": "C"}),
+            _row(Date="02/01/2025", Balance="80,00", **{"Transaction ID": "B"}),
+            _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+        ]
+        stmt = _parse_and_validate(_parser(_csv(*rows)))
+        self.assertEqual([sl.id for sl in stmt.lines], ["A", "B", "C", "D"])
+
+    def test_tie_anchor_skips_foreign_currency_rows(self):
+        rows = [
+            _row(
+                Date="04/01/2025",
+                Gross="-5,00",
+                Net="-5,00",
+                Balance="95,00",
+                **{"Transaction ID": "C"},
+            ),
+            _row(
+                Date="03/01/2025",
+                Currency="USD",
+                Balance="-10,00",
+                **{"Transaction ID": "U"},
+            ),
+            _row(Date="02/01/2025", Balance="100,00", **{"Transaction ID": "B"}),
+            _row(
+                Date="02/01/2025",
+                Gross="10,00",
+                Net="10,00",
+                Balance="110,00",
+                **{"Transaction ID": "A"},
+            ),
+        ]
+        stmt = _parse_and_validate(_parser(_csv(*rows), currency="EUR"))
+        self.assertEqual([sl.id for sl in stmt.lines], ["A", "B", "C"])
+
+    def test_all_rows_in_one_second_newest_first(self):
+        # No time difference: the Balance column tells the order.
+        rows = [
+            _row(Date="02/01/2025", Balance="80,00", **{"Transaction ID": "B"}),
+            _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+        ]
+        stmt = _parse_and_validate(_parser(_csv(*rows)))
+        self.assertEqual([sl.id for sl in stmt.lines], ["A", "B"])
+
+    def test_consistent_balances_validate(self):
+        rows = [
+            _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+            _row(Date="03/01/2025", Balance="80,00", **{"Transaction ID": "B"}),
+        ]
+        stmt = _parse_and_validate(_parser(_csv(*rows)))
+        self.assertEqual(
+            (stmt.start_balance, stmt.end_balance),
+            (Decimal("100.00"), Decimal("80.00")),
+        )
+
+    def test_unreadable_opening_balance_stays_unset(self):
+        # Not assumed to be 0.
+        for blank in ("", "NaN"):
+            rows = [
+                _row(Date="02/01/2025", Balance=blank, **{"Transaction ID": "A"}),
+                _row(Date="03/01/2025", Balance="80,00", **{"Transaction ID": "B"}),
+            ]
+            stmt = _parse_and_validate(_parser(_csv(*rows)))
+            self.assertIsNone(stmt.start_balance)
+            self.assertEqual(stmt.end_balance, Decimal("80.00"))
+
+    def test_unreadable_closing_balance_fails(self):
+        # Not computed from the lines, and not written as an empty amount.
+        for blank in ("", "NaN", "Infinity"):
+            rows = [
+                _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+                _row(Date="03/01/2025", Balance=blank, **{"Transaction ID": "B"}),
+            ]
+            with self.assertRaisesRegex(ParseError, "no readable Balance"):
+                _parser(_csv(*rows)).parse()
+
+    def test_same_second_rows_of_a_newest_first_export(self):
+        # Newest first, with two rows in the same second: 100 → 90 → 80 → 70.
+        rows = [
+            _row(Date="03/01/2025", Balance="70,00", **{"Transaction ID": "C"}),
+            _row(
+                Date="02/01/2025",
+                Time="10:00:00",
+                Balance="80,00",
+                **{"Transaction ID": "B"},
+            ),
+            _row(
+                Date="02/01/2025",
+                Time="10:00:00",
+                Balance="90,00",
+                **{"Transaction ID": "A"},
+            ),
+        ]
+        stmt = _parse_and_validate(_parser(_csv(*rows)))
+        self.assertEqual([sl.id for sl in stmt.lines], ["A", "B", "C"])
+        self.assertEqual(
+            (stmt.start_balance, stmt.end_balance),
+            (Decimal("100.00"), Decimal("70.00")),
+        )
 
 
 if __name__ == "__main__":

@@ -86,6 +86,9 @@ class PayPalParser(CsvStatementParser):
     # Used in parse() to cross-check the running total against PayPal's own
     # authoritative post-transaction balance.
     _expected_end_balance: Optional[D]
+    # Whether the first statement-currency row (the one that states the
+    # opening balance) has been seen.
+    _opening_row_seen: bool
     # Transaction-ID → original-currency annotation discovered while collapsing
     # PayPal's 4-row currency-conversion pattern. Applied in parse_record_csv.
     _orig_currency_map: Dict[str, Currency]
@@ -103,6 +106,7 @@ class PayPalParser(CsvStatementParser):
         self.date_format = dataFormat
         self.filetype = None
         self._expected_end_balance = None
+        self._opening_row_seen = False
         self._orig_currency_map = {}
         if account:
             self.statement.account_id = account
@@ -173,17 +177,19 @@ class PayPalParser(CsvStatementParser):
             dates = [sl.date for sl in stmt.lines if sl.date is not None]
             start_dt = min(dates)
             end_dt = max(dates)
-            # If no row in the statement currency was seen (e.g. config
-            # overrides to a currency not present in the file), default the
-            # opening balance to 0 so end_balance arithmetic still succeeds.
-            if stmt.start_balance is None:
-                stmt.start_balance = D(0)
             # recalculate_balance() would re-sum over ALL lines (including
             # foreign-currency) and overwrite end_balance, so we derive
             # start_date/end_date ourselves and skip it.
             stmt.start_date = start_dt
             stmt.end_date = end_dt
-            stmt.end_balance = stmt.start_balance + total_amount
+            # Both balances are PayPal's own figures from its Balance column:
+            # the opening one from the first statement-currency row (its
+            # balance minus its net), the closing one from the last. Neither
+            # is computed from the lines, so ofxstatement's check that the
+            # lines add up from one to the other tests PayPal's figures, not
+            # this plugin's arithmetic. A balance that cannot be read stays
+            # unset rather than being assumed (0) or computed.
+            stmt.end_balance = self._expected_end_balance
             logger.info(
                 "Parsed %d transaction(s) from %s to %s; "
                 "start_balance=%s end_balance=%s "
@@ -197,33 +203,34 @@ class PayPalParser(CsvStatementParser):
                 stmt.currency,
                 stmt.account_id,
             )
-            self._check_balance_consistency(stmt)
+            self._check_balance_consistency(stmt, total_amount)
         else:
             logger.warning("PayPal CSV contained a header but no transaction rows")
         return stmt
 
-    def _check_balance_consistency(self, stmt: Statement) -> None:
-        """Warn if the running total diverges from PayPal's post-tx balance.
+    def _check_balance_consistency(self, stmt: Statement, total: D) -> None:
+        """Fail if the lines do not add up to PayPal's closing balance.
 
-        PayPal's Balance column on the last row is the authoritative
-        post-transaction balance. If (start_balance + Σ amounts) doesn't
-        equal that value, something drifted — likely `_normalize_amount`
-        mishandling a new locale, a silently skipped row, or a column
-        layout change that isn't caught by header validation.
+        If (start_balance + Σ amounts) doesn't equal the closing Balance,
+        something drifted — `_normalize_amount` mishandling a new locale, a
+        silently skipped row, or a column-layout change that isn't caught by
+        header validation.
         """
-        if self._expected_end_balance is None or stmt.end_balance is None:
+        if stmt.start_balance is None or stmt.end_balance is None:
             return
-        if stmt.end_balance == self._expected_end_balance:
+        computed = stmt.start_balance + total
+        if computed == stmt.end_balance:
             return
-        diff = stmt.end_balance - self._expected_end_balance
-        logger.warning(
-            "Balance sanity check failed: computed end_balance=%s but the "
-            "last row's Balance column reports %s (difference %s). Likely "
-            "causes: amount parsing drift, a skipped row, or a PayPal "
-            "column-layout change.",
-            stmt.end_balance,
-            self._expected_end_balance,
-            diff,
+        # Exact: ofxstatement's own check (math.isclose) lets a cent slip
+        # through on large balances.
+        # ParseError: the CLI reports it like any conversion error.
+        raise ParseError(
+            0,
+            f"Balance check failed: opening balance {stmt.start_balance} plus "
+            f"the lines ({total}) is {computed}, but the last row's Balance "
+            f"column reports {stmt.end_balance} (difference "
+            f"{computed - stmt.end_balance}). Likely causes: amount parsing "
+            "drift, a skipped row, or a PayPal column-layout change.",
         )
 
     def split_records(self) -> Iterator[List[str]]:
@@ -285,11 +292,19 @@ class PayPalParser(CsvStatementParser):
             if row[currency_idx] != self.statement.currency:
                 continue
             try:
-                self._expected_end_balance = D(self._normalize_amount(row[balance_idx]))
+                balance = D(self._normalize_amount(row[balance_idx]))
             except Exception:
-                # Unparseable balance is not fatal — the sanity check just
-                # gets skipped. parse_record_csv will surface the real error.
-                self._expected_end_balance = None
+                balance = None
+            if balance is None or not balance.is_finite():
+                # The statement would be written with an empty LEDGERBAL
+                # amount, which importers reject.
+                raise ParseError(
+                    0,
+                    f"The last {self.statement.currency} row has no readable "
+                    f"Balance ({row[balance_idx]!r}); the closing balance "
+                    "cannot be stated.",
+                )
+            self._expected_end_balance = balance
             return
 
     def _collapse_currency_conversions(self, rows: List[List[str]]) -> None:
@@ -491,9 +506,82 @@ class PayPalParser(CsvStatementParser):
         date_idx = self.valid_header.index("Date")
         time_idx = self.valid_header.index("Time")
         original = list(rows)
-        rows.sort(key=lambda r: self._chronological_key(r, date_idx, time_idx))
+
+        def key(r: list[str]) -> tuple[int, datetime]:
+            return self._chronological_key(r, date_idx, time_idx)
+
+        rows.sort(key=key)
+        # Rows within one second keep their file order in the stable sort;
+        # a newest-first export lists them backwards. Within each such group
+        # the Balance column tells the order — the balances depend on it:
+        # first by the group's own balances, then, where those fit both
+        # orders, by the nearest statement-currency rows around it.
+        groups = []
+        start = 0
+        while start < len(rows):
+            end = start + 1
+            while end < len(rows) and key(rows[end]) == key(rows[start]):
+                end += 1
+            if end - start > 1:
+                groups.append((start, end))
+            start = end
+        ambiguous = []
+        for start, end in groups:
+            group = rows[start:end]
+            forward, backward = (
+                self._balances_chain(group),
+                self._balances_chain(group[::-1]),
+            )
+            if backward and not forward:
+                rows[start:end] = group[::-1]
+            elif forward == backward:
+                ambiguous.append((start, end))
+        currency_idx = self.valid_header.index("Currency")
+
+        def in_currency(r: list[str]) -> bool:
+            return r[currency_idx] == self.statement.currency
+
+        for start, end in ambiguous:
+            before = [r for r in rows[:start] if in_currency(r)][-1:]
+            after = [r for r in rows[end:] if in_currency(r)][:1]
+            group = rows[start:end]
+            if self._balances_chain(
+                before + group[::-1] + after
+            ) and not self._balances_chain(before + group + after):
+                rows[start:end] = group[::-1]
         if rows != original:
             logger.info("Sorted %d transaction row(s) chronologically", len(rows))
+
+    def _balances_chain(self, rows: list[list[str]]) -> bool:
+        """True if the statement-currency Balance column runs top-down.
+
+        Each row's Balance is the previous row's plus its Net. True if that
+        holds for every step between neighbouring rows whose Balance and Net
+        are readable (and there is at least one such step).
+        """
+        balance_idx = self.valid_header.index("Balance")
+        net_idx = self.valid_header.index("Net")
+        currency_idx = self.valid_header.index("Currency")
+
+        def amounts(r: list[str]) -> "tuple[D, D] | None":
+            try:
+                b = D(self._normalize_amount(r[balance_idx]))
+                n = D(self._normalize_amount(r[net_idx]))
+            except (ArithmeticError, ValueError, IndexError):
+                return None
+            return (b, n) if b.is_finite() and n.is_finite() else None
+
+        seq = [amounts(r) for r in rows if r[currency_idx] == self.statement.currency]
+
+        def runs(s: "list[tuple[D, D] | None]") -> bool:
+            steps = [
+                (prev, cur)
+                for prev, cur in zip(s, s[1:])
+                if prev is not None and cur is not None
+            ]
+            return bool(steps) and all(c[0] == p[0] + c[1] for p, c in steps)
+
+        return runs(seq)
 
     def _chronological_key(
         self, row: List[str], date_idx: int, time_idx: int
@@ -650,26 +738,42 @@ class PayPalParser(CsvStatementParser):
             self.statement.start_date = datetime.strptime(
                 line[date_idx], self.date_format
             )
-        if (
-            self.statement.start_balance is None
-            and line[currency_idx] == self.statement.currency
-        ):
-            balance_str = self._normalize_amount(line[balance_idx])
-            amount_str = self._normalize_amount(line[amount_idx])
-            self.statement.start_balance = D(balance_str) - D(amount_str)
-            logger.debug(
-                "Derived start_balance=%s from first %s row (balance=%s, net=%s)",
-                self.statement.start_balance,
-                self.statement.currency,
-                balance_str,
-                amount_str,
-            )
+        if not self._opening_row_seen and line[currency_idx] == self.statement.currency:
+            # Only the first statement-currency row states the opening
+            # balance; if its Balance cell is blank or unreadable, the
+            # opening balance stays unset (a later row's would skip the
+            # amounts before it).
+            self._opening_row_seen = True
+            try:
+                balance_str = self._normalize_amount(line[balance_idx])
+                amount_str = self._normalize_amount(line[amount_idx])
+                opening = D(balance_str) - D(amount_str)
+                if not opening.is_finite():
+                    raise ValueError(balance_str)
+                self.statement.start_balance = opening
+            except (ArithmeticError, ValueError):
+                logger.warning(
+                    "No readable Balance on the first %s row; no opening balance",
+                    self.statement.currency,
+                )
+            else:
+                logger.debug(
+                    "Derived start_balance=%s from first %s row (balance=%s, net=%s)",
+                    self.statement.start_balance,
+                    self.statement.currency,
+                    balance_str,
+                    amount_str,
+                )
 
         smt_line = StatementLine()
         smt_line.id = line[id_idx]
         smt_line.date = datetime.strptime(line[date_idx], self.date_format)
         smt_line.currency = Currency(line[currency_idx])
         smt_line.amount = D(self._normalize_amount(line[amount_idx]))
+        if not smt_line.amount.is_finite():
+            raise ParseError(
+                0, f"Transaction {line[id_idx]!r} has no readable Net amount"
+            )
         # StatementLine has no declared `fee` attribute — this stores the
         # parsed fee dynamically so the tests can assert on it; OFX rendering
         # does not emit it.
