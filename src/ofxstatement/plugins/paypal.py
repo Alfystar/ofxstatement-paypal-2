@@ -1,3 +1,4 @@
+import configparser
 import csv
 import logging
 import re
@@ -73,15 +74,18 @@ class PayPalPlugin(Plugin):
 
 
 def _setting_bool(name: str, value: "str | bool | None") -> bool:
-    """A boolean setting: true/false, yes/no, on/off, 1/0; unset is false."""
+    """A boolean setting, spelled as configparser (and ofxstatement's own
+    ``exact_amounts``) accept it: true/false, yes/no, on/off, 1/0.
+    Unset or blank is false."""
     if value is None or isinstance(value, bool):
         return bool(value)
     text = value.strip().lower()
-    if text in ("true", "yes", "on", "1"):
-        return True
-    if text in ("false", "no", "off", "0", ""):
+    if not text:
         return False
-    raise ParseError(0, f"{name} must be true or false, not {value!r}.")
+    try:
+        return configparser.ConfigParser.BOOLEAN_STATES[text]
+    except KeyError:
+        raise ParseError(0, f"{name} must be true or false, not {value!r}.") from None
 
 
 def _period(
