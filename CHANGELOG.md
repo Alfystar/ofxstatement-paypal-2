@@ -7,6 +7,10 @@
   in the README, logged with the plugin version, and pinned by a golden test,
   so a change to it is always a deliberate, versioned one.
 
+### Documentation
+- README *The currency rule*: one currency per statement, how a foreign
+  charge and a currency conversion come out; pinned by tests.
+
 ## [3.3.0] - 2026-05-04
 
 ### Changed
