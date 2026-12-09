@@ -1,20 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [3.4.0] - 2026-12-09
+
+### Changed
+- Python 3.11 or newer is required, as for ofxstatement 0.9.4.
 
 ### Added
 - `MEMO_FORMAT_VERSION` (currently 1): the payee/memo format is documented
   in the README, logged with the plugin version, and pinned by a golden test,
-  so a change to it is always a deliberate, versioned one.
+  so a change to it is always a deliberate, versioned one. (#5)
 - Optional settings for account identity and period, all off by default:
   `bank_id` (written as `BANKID`), `require_account` (fail without
   `default_account` instead of falling back to `PayPal`), and
   `period_start`/`period_end` (the export's date range as the statement
-  period; a transaction outside it fails).
+  period; a transaction outside it fails). Boolean settings accept the
+  same spellings as ofxstatement (`true`/`false`, `yes`/`no`, `on`/`off`,
+  `1`/`0`). (#8)
 
 ### Documentation
 - README *The currency rule*: one currency per statement, how a foreign
-  charge and a currency conversion come out; pinned by tests.
+  charge and a currency conversion come out; pinned by tests. (#7)
+
+### Developer tooling
+- Ruff's rule selection is pinned in `pyproject.toml`, so a new ruff release
+  no longer changes what CI enforces (#9, #10).
+- CI also runs on Python 3.14.
 
 ## [3.3.0] - 2026-05-04
 

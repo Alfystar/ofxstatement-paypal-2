@@ -4,16 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ofxstatement-paypal-2"
-version = "3.3.0"
+version = "3.4.0"
 authors = [
   { name = "Alfystar", email = "alfystar1701@gmail.com" },
 ]
 description = "Plugin for ofxstatement that supports conversion from PayPal CSV to OFX"
 readme = {file = "README.md", content-type = "text/markdown"}
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Natural Language :: English",
     "Topic :: Office/Business :: Financial :: Accounting",
     "Topic :: Utilities",
