@@ -9,6 +9,7 @@ from decimal import Decimal
 from unittest import mock
 
 from ofxstatement.exceptions import ParseError
+from ofxstatement.ofx import OfxWriter
 from ofxstatement.ui import UI
 
 
@@ -1261,6 +1262,32 @@ class StatedBalances(unittest.TestCase):
             [(sl.id, sl.amount) for sl in newest_first.lines],
             [(sl.id, sl.amount) for sl in oldest_first.lines],
         )
+
+    def test_same_second_pairs_give_the_same_ofx_in_either_order(self):
+        rows = self._funded_purchases()
+        documents = []
+        for ordered in (rows, rows[::-1]):
+            writer = OfxWriter(_parse_and_validate(_parser(_csv(*ordered))))
+            writer.genTime = datetime(2026, 12, 1)
+            documents.append(writer.toxml())
+        self.assertEqual(documents[0], documents[1])
+
+    def test_a_missing_row_fails_in_either_order(self):
+        rows = self._funded_purchases()
+        del rows[3]  # the second purchase's funding credit
+        for ordered in (rows, rows[::-1]):
+            with self.assertRaisesRegex(ParseError, "Balance check failed"):
+                _parser(_csv(*ordered)).parse()
+
+    def test_an_amount_off_by_one_cent_fails_in_either_order(self):
+        rows = self._funded_purchases()
+        rows[2] = rows[2].replace(
+            '"-25,50","0,00","-25,50"', '"-25,51","0,00","-25,51"'
+        )
+        self.assertIn("-25,51", rows[2])
+        for ordered in (rows, rows[::-1]):
+            with self.assertRaisesRegex(ParseError, "Balance check failed"):
+                _parser(_csv(*ordered)).parse()
 
 
 if __name__ == "__main__":
