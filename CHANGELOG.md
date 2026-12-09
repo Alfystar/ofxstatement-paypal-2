@@ -6,6 +6,11 @@
 - `MEMO_FORMAT_VERSION` (currently 1): the payee/memo format is documented
   in the README, logged with the plugin version, and pinned by a golden test,
   so a change to it is always a deliberate, versioned one.
+- Optional settings for account identity and period, all off by default:
+  `bank_id` (written as `BANKID`), `require_account` (fail without
+  `default_account` instead of falling back to `PayPal`), and
+  `period_start`/`period_end` (the export's date range as the statement
+  period; a transaction outside it fails).
 
 ### Documentation
 - README *The currency rule*: one currency per statement, how a foreign

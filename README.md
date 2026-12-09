@@ -178,6 +178,24 @@ Useful fields:
 - `default_currency`: target statement currency (`EUR`, `USD`, `GBP`, ...),
 - `default_account`: account label written into the OFX output.
 
+Optional, for importers that identify the account and check the period
+(without them the output is unchanged):
+
+- `bank_id`: written as the statement's `BANKID` (none by default).
+- `require_account = true`: fail instead of falling back to `PayPal` when
+  `default_account` is not set, so every statement names its account.
+- `period_start`, `period_end` (`YYYY-MM-DD`, both inclusive): the date
+  range the CSV was exported for, written as the statement period
+  (`DTSTART`/`DTEND`) instead of the first and last transaction's date.
+  PayPal's CSV does not record the range it was exported for. Set both or
+  neither; a transaction outside the range — in any currency — fails the
+  conversion (a wrong file or a wrong range). If `dataformat` is not set
+  and the dates read both as day/month and month/day, the conversion asks
+  for `dataformat` rather than check the period on a guess. For an export
+  without any
+  transaction the period is set on the statement, but ofxstatement writes
+  no statement (and so no dates) when there are no transactions.
+
 Existing configurations that already say `plugin = paypal-convert` keep working
 unchanged after upgrade.
 
