@@ -153,6 +153,25 @@ ofxstatement convert -t paypal-convert-gbp input.csv output.gbp.ofx
 ofxstatement convert -t paypal-convert-usd input.csv output.usd.ofx
 ```
 
+### Balances
+
+Both balances are PayPal's own figures from the CSV's `Balance` column, in
+the statement currency: the opening balance is the first row's balance
+minus its net amount, the closing balance (`LEDGERBAL`) the last row's
+balance. Neither is computed from the transactions; the plugin checks,
+exactly, that the transactions add up from one to the other, so a skipped
+or misread row fails the conversion instead of going unnoticed.
+
+- An unreadable opening balance (a blank `Balance` cell on the first row) is
+  left unset rather than assumed to be 0; the statement still converts,
+  without that check.
+- An unreadable closing balance (on the last row) stops the conversion: OFX
+  requires the closing amount, and computing it from the lines would hide
+  exactly the errors the check is for.
+- If an export's balances do not add up and you still need to convert it,
+  set `balance_check = warn`: the difference is logged as a warning, and the
+  statement is written with PayPal's closing balance and no opening balance.
+
 ### Overriding inferred settings
 
 Run:
@@ -195,6 +214,11 @@ Optional, for importers that identify the account and check the period
   without any
   transaction the period is set on the statement, but ofxstatement writes
   no statement (and so no dates) when there are no transactions.
+
+Optional, to let an export whose balances do not add up convert anyway:
+
+- `balance_check = warn` (default `strict`): log the difference instead of
+  failing, and write no opening balance (see *Balances*).
 
 Existing configurations that already say `plugin = paypal-convert` keep working
 unchanged after upgrade.
