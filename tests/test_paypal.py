@@ -1163,6 +1163,62 @@ class StatedBalances(unittest.TestCase):
             (Decimal("100.00"), Decimal("70.00")),
         )
 
+    @staticmethod
+    def _funded_purchases():
+        # Each purchase is a pair in one second: the payment, then the funding
+        # credit that brings the balance back to 0. Each pair chains in both
+        # orders on its own, so only the rows around it tell its order.
+        rows = []
+        for n, (date, time, amount) in enumerate(
+            [
+                ("14/11/2026", "10:00:00", "10,00"),
+                ("18/11/2026", "09:30:00", "25,50"),
+                ("23/11/2026", "18:45:00", "7,20"),
+            ],
+            start=1,
+        ):
+            pay, fund = f"1AA0000000000000{n}", f"2AA0000000000000{n}"
+            rows.append(
+                _row(
+                    Date=date,
+                    Time=time,
+                    Gross=f"-{amount}",
+                    Net=f"-{amount}",
+                    Balance=f"-{amount}",
+                    **{"Transaction ID": pay},
+                )
+            )
+            rows.append(
+                _row(
+                    Date=date,
+                    Time=time,
+                    Description="Bank Deposit to PP Account",
+                    Gross=amount,
+                    Net=amount,
+                    Balance="0,00",
+                    **{"Transaction ID": fund, "Reference Txn ID": pay},
+                )
+            )
+        return rows
+
+    def test_same_second_pairs_newest_first(self):
+        rows = self._funded_purchases()
+        oldest_first = _parse_and_validate(_parser(_csv(*rows)))
+        newest_first = _parse_and_validate(_parser(_csv(*reversed(rows))))
+        for stmt in (oldest_first, newest_first):
+            self.assertEqual(
+                [sl.id for sl in stmt.lines],
+                [f"{k}AA0000000000000{n}" for n in (1, 2, 3) for k in (1, 2)],
+            )
+            self.assertEqual(
+                (stmt.start_balance, stmt.end_balance),
+                (Decimal("0.00"), Decimal("0.00")),
+            )
+        self.assertEqual(
+            [(sl.id, sl.amount) for sl in newest_first.lines],
+            [(sl.id, sl.amount) for sl in oldest_first.lines],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

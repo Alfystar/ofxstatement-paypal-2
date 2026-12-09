@@ -663,7 +663,7 @@ class PayPalParser(CsvStatementParser):
         # a newest-first export lists them backwards. Within each such group
         # the Balance column tells the order — the balances depend on it:
         # first by the group's own balances, then, where those fit both
-        # orders, by the nearest statement-currency rows around it.
+        # orders, by the rows before it (see _order_ambiguous_groups).
         groups = []
         start = 0
         while start < len(rows):
@@ -684,21 +684,53 @@ class PayPalParser(CsvStatementParser):
                 rows[start:end] = group[::-1]
             elif forward == backward:
                 ambiguous.append((start, end))
-        currency_idx = self.valid_header.index("Currency")
-
-        def in_currency(r: list[str]) -> bool:
-            return r[currency_idx] == self.statement.currency
-
-        for start, end in ambiguous:
-            before = [r for r in rows[:start] if in_currency(r)][-1:]
-            after = [r for r in rows[end:] if in_currency(r)][:1]
-            group = rows[start:end]
-            if self._balances_chain(
-                before + group[::-1] + after
-            ) and not self._balances_chain(before + group + after):
-                rows[start:end] = group[::-1]
+        if ambiguous:
+            rows[:] = self._order_ambiguous_groups(rows, ambiguous)
         if rows != original:
             logger.info("Sorted %d transaction row(s) chronologically", len(rows))
+
+    def _order_ambiguous_groups(
+        self, rows: list[list[str]], ambiguous: list[tuple[int, int]]
+    ) -> list[list[str]]:
+        """Order the same-second groups whose own balances fit both orders.
+
+        Groups are settled left to right, each against the statement-currency
+        row before it, which is already in order. The first group may have no
+        row before it (or one that fits both orders as well), so both of its
+        orders are tried, and the one under which the whole file chains is
+        kept; if neither does, the file order is kept.
+        """
+        currency_idx = self.valid_header.index("Currency")
+
+        def previous_row(rows: list[list[str]], start: int) -> list[list[str]]:
+            for r in reversed(rows[:start]):
+                if r[currency_idx] == self.statement.currency:
+                    return [r]
+            return []
+
+        def settle(
+            rows: list[list[str]], groups: list[tuple[int, int]]
+        ) -> list[list[str]]:
+            rows = list(rows)
+            for start, end in groups:
+                before = previous_row(rows, start)
+                group = rows[start:end]
+                if self._balances_chain(
+                    before + group[::-1]
+                ) and not self._balances_chain(before + group):
+                    rows[start:end] = group[::-1]
+            return rows
+
+        settled = settle(rows, ambiguous)
+        if self._balances_chain(settled):
+            return settled
+        (start, end), rest = ambiguous[0], ambiguous[1:]
+        flipped = list(rows)
+        flipped[start:end] = rows[start:end][::-1]
+        flipped = settle(flipped, rest)
+        if self._balances_chain(flipped):
+            return flipped
+        return settled
 
     def _balances_chain(self, rows: list[list[str]]) -> bool:
         """True if the statement-currency Balance column runs top-down.
