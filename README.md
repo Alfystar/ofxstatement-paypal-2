@@ -251,10 +251,10 @@ One OFX statement holds **one currency**, the statement currency
   out. The debit carries the original currency and the exact rate
   (the debit's `Gross` / the foreign charge's `Gross`, both unsigned) as its
   `orig_currency`. How that is
-  written depends on ofxstatement: its current development version writes
+  written depends on ofxstatement: 0.9.4 and later write
   `<ORIGCURRENCY>` with `<CURRATE>` rounded to four decimals (`1.0023` for
-  12.98 EUR / 12.95 USD); 0.9.3 writes `<ORIG_CURRENCY>` and rounds it to
-  two (`1.00`).
+  12.98 EUR / 12.95 USD); 0.9.3 and earlier write `<ORIG_CURRENCY>` and round
+  it to two (`1.00`).
 - **The other currency's statement** of the same file holds its rows as
   PayPal lists them (the foreign charge and its zero conversion, and any
   standalone charge in that currency), without `<ORIGCURRENCY>`.
