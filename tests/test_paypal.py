@@ -974,6 +974,49 @@ class StatedBalances(unittest.TestCase):
         with self.assertRaisesRegex(ParseError, "reports 75.00"):
             _parser(_csv(*rows)).parse()
 
+    _UNBALANCED = [
+        _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+        _row(Date="03/01/2025", Balance="75,00", **{"Transaction ID": "B"}),
+    ]
+
+    def _convert(self, settings):
+        settings = {"dataformat": "%d/%m/%Y", **settings}
+        csv_file = io.StringIO(_csv(*self._UNBALANCED))
+        with mock.patch.object(_paypal, "open", create=True, return_value=csv_file):
+            parser = _paypal.PayPalPlugin(UI(), settings).get_parser("in.csv")
+        return _parse_and_validate(parser)
+
+    def test_balance_check_strict_is_the_default(self):
+        for settings in ({}, {"balance_check": ""}, {"balance_check": " Strict "}):
+            with self.assertRaisesRegex(ParseError, "reports 75.00"):
+                self._convert(settings)
+
+    def test_balance_check_warn_keeps_the_closing_balance(self):
+        with self.assertLogs(_paypal.logger, "WARNING") as logs:
+            stmt = self._convert({"balance_check": "warn"})
+        self.assertIn("difference 5.00", "\n".join(logs.output))
+        self.assertEqual([sl.id for sl in stmt.lines], ["A", "B"])
+        self.assertIsNone(stmt.start_balance)
+        self.assertEqual(stmt.end_balance, Decimal("75.00"))
+
+    def test_balance_check_warn_keeps_a_consistent_opening_balance(self):
+        rows = [
+            _row(Date="02/01/2025", Balance="90,00", **{"Transaction ID": "A"}),
+            _row(Date="03/01/2025", Balance="80,00", **{"Transaction ID": "B"}),
+        ]
+        parser = PayPalParser(
+            io.StringIO(_csv(*rows)), "%d/%m/%Y", "ACC1", "EUR", balance_check="warn"
+        )
+        stmt = _parse_and_validate(parser)
+        self.assertEqual(
+            (stmt.start_balance, stmt.end_balance),
+            (Decimal("100.00"), Decimal("80.00")),
+        )
+
+    def test_balance_check_rejects_other_values(self):
+        with self.assertRaisesRegex(ParseError, "strict or warn"):
+            self._convert({"balance_check": "off"})
+
     def test_a_one_cent_discrepancy_fails_on_a_large_balance(self):
         # ofxstatement's own check (math.isclose) would let this pass.
         rows = [

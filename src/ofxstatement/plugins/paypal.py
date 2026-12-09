@@ -66,6 +66,7 @@ class PayPalPlugin(Plugin):
             defaultCurrency,
             bank_id=self.settings.get("bank_id"),
             require_account=self.settings.get("require_account"),
+            balance_check=self.settings.get("balance_check"),
             period_settings=(
                 self.settings.get("period_start"),
                 self.settings.get("period_end"),
@@ -86,6 +87,17 @@ def _setting_bool(name: str, value: "str | bool | None") -> bool:
         return configparser.ConfigParser.BOOLEAN_STATES[text]
     except KeyError:
         raise ParseError(0, f"{name} must be true or false, not {value!r}.") from None
+
+
+BALANCE_CHECK_MODES = ("strict", "warn")
+
+
+def _balance_check(value: "str | None") -> str:
+    """The ``balance_check`` setting: ``strict`` (the default) or ``warn``."""
+    mode = (value or "").strip().lower() or "strict"
+    if mode not in BALANCE_CHECK_MODES:
+        raise ParseError(0, f"balance_check must be strict or warn, not {value!r}.")
+    return mode
 
 
 def _period(
@@ -159,9 +171,11 @@ class PayPalParser(CsvStatementParser):
         bank_id: "str | None" = None,
         require_account: "str | bool | None" = None,
         period_settings: "tuple[str | None, str | None]" = (None, None),
+        balance_check: "str | None" = None,
     ) -> None:
         super().__init__(filePaypal)
         self._require_account = require_account
+        self._balance_check_setting = balance_check
         self._has_account = bool(account)
         # The export's date range, if configured: PayPal's CSV does not
         # carry it, and the first and last transaction are not the period.
@@ -213,6 +227,7 @@ class PayPalParser(CsvStatementParser):
                 "default_account to the account ID to write.",
             )
         self._period = _period(*self._period_settings)
+        self._balance_check_mode = _balance_check(self._balance_check_setting)
         self._setFileType()
         stmt = super(PayPalParser, self).parse()
         # Core's Statement.assert_valid() sums every line.amount regardless
@@ -353,6 +368,9 @@ class PayPalParser(CsvStatementParser):
     def _check_balance_consistency(self, stmt: Statement, total: D) -> None:
         """Fail if the lines do not add up to PayPal's closing balance.
 
+        With ``balance_check = warn``, log the difference instead and leave
+        the opening balance unset.
+
         If (start_balance + Σ amounts) doesn't equal the closing Balance,
         something drifted — `_normalize_amount` mishandling a new locale, a
         silently skipped row, or a column-layout change that isn't caught by
@@ -365,15 +383,26 @@ class PayPalParser(CsvStatementParser):
             return
         # Exact: ofxstatement's own check (math.isclose) lets a cent slip
         # through on large balances.
-        # ParseError: the CLI reports it like any conversion error.
-        raise ParseError(
-            0,
+        message = (
             f"Balance check failed: opening balance {stmt.start_balance} plus "
             f"the lines ({total}) is {computed}, but the last row's Balance "
             f"column reports {stmt.end_balance} (difference "
             f"{computed - stmt.end_balance}). Likely causes: amount parsing "
-            "drift, a skipped row, or a PayPal column-layout change.",
+            "drift, a skipped row, or a PayPal column-layout change."
         )
+        if self._balance_check_mode == "warn":
+            # Keep PayPal's closing balance; drop the opening one, which
+            # cannot be both PayPal's and consistent with the lines (and
+            # ofxstatement's assert_valid() would reject the statement).
+            logger.warning(
+                "%s balance_check = warn: writing the closing balance "
+                "without an opening balance.",
+                message,
+            )
+            stmt.start_balance = None
+            return
+        # ParseError: the CLI reports it like any conversion error.
+        raise ParseError(0, message)
 
     def split_records(self) -> Iterator[List[str]]:
         """Return iterable object consisting of a line per transaction."""

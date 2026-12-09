@@ -13,6 +13,11 @@
   runs (a newest-first export lists them backwards), since the opening and
   closing balance depend on it.
 
+### Added
+- `balance_check = strict|warn` (default `strict`): with `warn`, balances
+  that do not add up are logged instead of failing the conversion, and the
+  statement is written with PayPal's closing balance and no opening balance.
+
 ## [3.4.0] - 2026-12-09
 
 ### Changed
