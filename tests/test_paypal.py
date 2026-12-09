@@ -729,5 +729,73 @@ class CurrencyConversionTests(unittest.TestCase):
         self.assertEqual(stmt.end_balance, Decimal("0"))
 
 
+class MemoFormat(unittest.TestCase):
+    """The payee/memo format is pinned.
+
+    If a test here fails, the change is deliberate only with
+    MEMO_FORMAT_VERSION bumped, the README section updated and the expected
+    values replaced.
+    """
+
+    def test_memo_format_version(self):
+        self.assertEqual(_paypal.MEMO_FORMAT_VERSION, 1)
+
+    def test_payee_and_memo_are_pinned(self):
+        rows = [
+            _row(),
+            _row(
+                **{
+                    "Transaction ID": "TXN0000000000002",
+                    "Name": "",
+                    "Description": "General Payment",
+                    "Invoice Number": "",
+                    "From Email Address": "",
+                    "Gross": "25,00",
+                    "Net": "24,30",
+                    "Fee": "-0,70",
+                    "Balance": "114,30",
+                }
+            ),
+            _row(
+                **{
+                    "Transaction ID": "TXN0000000000003",
+                    "Name": "",
+                    "Description": "Bank Deposit to PP Account",
+                    "Bank Name": "Example Bank",
+                    "Invoice Number": "",
+                    "From Email Address": "",
+                    "Gross": "50,00",
+                    "Net": "50,00",
+                    "Balance": "164,30",
+                    "Reference Txn ID": "TXN0000000000002",
+                }
+            ),
+        ]
+        stmt = _parser(_csv(*rows)).parse()
+        self.assertEqual(
+            [(sl.payee, sl.memo, sl.id) for sl in stmt.lines],
+            [
+                (
+                    "Example Merchant",
+                    "Description:Synthetic payment|From Email Address:payer@example.invalid"
+                    "|Gross:-10,00|Fee:0,00|Invoice Number:INV-1",
+                    "TXN0000000000001",
+                ),
+                ("General Payment", "Gross:25,00|Fee:-0,70", "TXN0000000000002"),
+                (
+                    "Bank Deposit to PP Account",
+                    "Gross:50,00|Fee:0,00|Reference Txn ID:TXN0000000000002"
+                    "|Bank Name:Example Bank",
+                    "TXN0000000000003",
+                ),
+            ],
+        )
+
+    def test_version_log_names_the_memo_format(self):
+        with self.assertLogs("paypal_under_test", level="INFO") as logs:
+            _parser(_csv(_row())).parse()
+        self.assertIn("(memo format 1)", logs.output[0])
+
+
 if __name__ == "__main__":
     unittest.main()

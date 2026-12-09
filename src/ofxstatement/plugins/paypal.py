@@ -35,6 +35,13 @@ def _plugin_version() -> str:
 # number, so a stable constant is acceptable.
 DEFAULT_ACCOUNT_ID = "PayPal"
 
+#: Version of the payee/memo format this plugin writes (see README, "Payee and
+#: memo format"). Consumers that compare or display the memo of a transaction
+#: they already imported depend on it staying the same. Any change to how
+#: payee or memo are built must bump this number and be noted in the
+#: CHANGELOG; a golden test pins the current format.
+MEMO_FORMAT_VERSION = 1
+
 
 class PayPalPlugin(Plugin):
     """PayPal activity CSV → OFX converter with locale auto-detection"""
@@ -126,7 +133,11 @@ class PayPalParser(CsvStatementParser):
         # which plugin version actually ran, without having to grep
         # `pip show`. Especially useful when multiple checkouts or a
         # mix of pip / pipx / system installs are in play.
-        logger.info("ofxstatement-paypal-2 version %s", _plugin_version())
+        logger.info(
+            "ofxstatement-paypal-2 version %s (memo format %d)",
+            _plugin_version(),
+            MEMO_FORMAT_VERSION,
+        )
         self._setFileType()
         stmt = super(PayPalParser, self).parse()
         # Core's Statement.assert_valid() sums every line.amount regardless
