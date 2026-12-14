@@ -17,8 +17,7 @@ def _load_paypal_module():
     path = (
         pathlib.Path(__file__).resolve().parent.parent
         / "src"
-        / "ofxstatement"
-        / "plugins"
+        / "ofxstatement_paypal_2"
         / "paypal.py"
     )
     spec = importlib.util.spec_from_file_location("paypal_under_test", path)

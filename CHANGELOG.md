@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+- Move plugin module from `ofxstatement.plugins.paypal` to
+  `ofxstatement_paypal_2.paypal` (entry point `paypal-convert` unchanged) so
+  the package no longer ships `ofxstatement/plugins/__init__.py` or collides
+  with `ofxstatement` core / legacy `ofxstatement-paypal`, and works with
+  `--user` installs alongside a system `ofxstatement`.
+
 ## [3.5.1] - 2026-12-14
 
 ### Fixed

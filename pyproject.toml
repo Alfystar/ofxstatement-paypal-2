@@ -34,7 +34,7 @@ dependencies = [
 Homepage = "https://github.com/Alfystar/ofxstatement-paypal.git"
 
 [project.entry-points."ofxstatement"]
-paypal-convert = "ofxstatement.plugins.paypal:PayPalPlugin"
+paypal-convert = "ofxstatement_paypal_2.paypal:PayPalPlugin"
 
 [project.optional-dependencies]
 dev = [
@@ -49,13 +49,12 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["ofxstatement.plugins*"]
-namespaces = true
+include = ["ofxstatement_paypal_2*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = [
-    "--cov=src/ofxstatement/plugins",
+    "--cov=src/ofxstatement_paypal_2",
     "--cov-report=term-missing",
     "--no-cov-on-fail",
 ]
