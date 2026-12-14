@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-14
+
 ### Fixed
 - `date_format` and `encoding` in `config.ini` are accepted as aliases of
   `dataformat` and `charset`; they were silently ignored, so a configured
