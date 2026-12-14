@@ -185,7 +185,7 @@ Then add a section like:
 ```ini
 [paypal-convert-custom]
 plugin = paypal-convert
-encoding = utf-8
+charset = utf-8
 dataformat = %%d/%%m/%%Y
 default_currency = EUR
 default_account = Paypal Personal
@@ -193,7 +193,10 @@ default_account = Paypal Personal
 
 Useful fields:
 
-- `dataformat`: the `strptime` format matching your CSV date column,
+- `dataformat` (alias `date_format`): the `strptime` format matching your
+  CSV date column. `config.ini` is read by `configparser`, so every `%` must
+  be doubled (`%%d/%%m/%%Y`),
+- `charset` (alias `encoding`): the CSV file encoding (default `UTF-8`),
 - `default_currency`: target statement currency (`EUR`, `USD`, `GBP`, ...),
 - `default_account`: account label written into the OFX output.
 

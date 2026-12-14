@@ -949,6 +949,31 @@ class IdentityAndPeriod(unittest.TestCase):
         stmt = self._convert({"dataformat": None, **period}, rows)
         self.assertEqual(stmt.start_date, datetime(2025, 1, 1))
 
+    def test_date_format_is_an_alias_of_dataformat(self):
+        # 05/01/2025 is ambiguous: auto-detection reads it DMY (5 January);
+        # a configured date_format must be honoured, not ignored.
+        stmt = self._convert({"dataformat": None, "date_format": "%m/%d/%Y"})
+        self.assertEqual(stmt.lines[0].date, datetime(2025, 5, 1))
+        # The canonical name wins when both are set.
+        stmt = self._convert({"dataformat": "%d/%m/%Y", "date_format": "%m/%d/%Y"})
+        self.assertEqual(stmt.lines[0].date, datetime(2025, 1, 5))
+        # Blank means unset: fall back to auto-detection.
+        stmt = self._convert({"dataformat": None, "date_format": " "})
+        self.assertEqual(stmt.lines[0].date, datetime(2025, 1, 5))
+
+    def test_encoding_is_an_alias_of_charset(self):
+        for settings, expected in (
+            ({}, "UTF-8"),
+            ({"encoding": "utf-8-sig"}, "utf-8-sig"),
+            ({"charset": "latin-1", "encoding": "utf-8-sig"}, "latin-1"),
+        ):
+            csv_file = io.StringIO(_csv(_row(Date="05/01/2025")))
+            with mock.patch.object(
+                _paypal, "open", create=True, return_value=csv_file
+            ) as opened:
+                _paypal.PayPalPlugin(UI(), settings).get_parser("in.csv")
+            opened.assert_called_once_with("in.csv", "r", encoding=expected)
+
     def test_period_settings_are_validated(self):
         for settings, message in (
             ({"period_start": "2025-01-01"}, "both"),

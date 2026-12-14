@@ -47,13 +47,27 @@ MEMO_FORMAT_VERSION = 1
 class PayPalPlugin(Plugin):
     """PayPal activity CSV → OFX converter with locale auto-detection"""
 
+    def _setting(self, name: str, alias: str) -> "str | None":
+        """Setting *name*, also accepted under its *alias* spelling.
+
+        ``date_format`` / ``encoding`` are what users (and earlier README
+        examples) naturally write; silently ignoring them made a configured
+        date format have no effect. The canonical name wins if both are set.
+        """
+        value = self.settings.get(name)
+        if value is None:
+            value = self.settings.get(alias)
+        if value is not None and not value.strip():
+            value = None
+        return value
+
     def get_parser(self, filename: str) -> "PayPalParser":
-        charset = self.settings.get("charset", "UTF-8")
+        charset = self._setting("charset", "encoding") or "UTF-8"
         f = open(filename, "r", encoding=charset)
         # Every setting below is optional — when absent the parser infers it
         # from the CSV contents (or falls back to a constant for account_id).
         # config.ini remains authoritative whenever it supplies a value.
-        dataFormat = self.settings.get("dataformat")
+        dataFormat = self._setting("dataformat", "date_format")
         defaultAccount = self.settings.get("default_account")
         defaultCurrency = self.settings.get("default_currency")
         # Opt-in identity and period settings; without them the output is

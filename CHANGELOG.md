@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- `date_format` and `encoding` in `config.ini` are accepted as aliases of
+  `dataformat` and `charset`; they were silently ignored, so a configured
+  date format had no effect (and the README example used `encoding`).
+  The canonical name wins when both are set; a blank value means unset.
+
 ## [3.5.0] - 2026-12-09
 
 ### Changed
